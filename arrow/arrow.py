@@ -1159,187 +1159,248 @@ class Arrow:
         """
 
         locale_name = locale
-        locale = locales.get_locale(locale)
-
-        if other is None:
-            utc = dt_datetime.now(timezone.utc).replace(tzinfo=timezone.utc)
-            dt = utc.astimezone(self._datetime.tzinfo)
-
-        elif isinstance(other, Arrow):
-            dt = other._datetime
-
-        elif isinstance(other, dt_datetime):
-            if other.tzinfo is None:
-                dt = other.replace(tzinfo=self._datetime.tzinfo)
-            else:
-                dt = other.astimezone(self._datetime.tzinfo)
-
-        else:
-            raise TypeError(
-                f"Invalid 'other' argument of type {type(other).__name__!r}. "
-                "Argument must be of type None, Arrow, or datetime."
-            )
-
+        locale_obj = locales.get_locale(locale)
+        dt = self._humanize_other(other)
         if isinstance(granularity, list) and len(granularity) == 1:
             granularity = granularity[0]
 
-        _delta = int(round((self._datetime - dt).total_seconds()))
-        sign = -1 if _delta < 0 else 1
-        delta_second = diff = abs(_delta)
-
+        delta_seconds = int(round((self._datetime - dt).total_seconds()))
         try:
             if granularity == "auto":
-                if diff < 10:
-                    return locale.describe("now", only_distance=only_distance)
-
-                if diff < self._SECS_PER_MINUTE:
-                    seconds = sign * delta_second
-                    return locale.describe(
-                        "seconds", seconds, only_distance=only_distance
-                    )
-
-                elif diff < self._SECS_PER_MINUTE * 2:
-                    return locale.describe("minute", sign, only_distance=only_distance)
-
-                elif diff < self._SECS_PER_HOUR:
-                    minutes = sign * max(delta_second // self._SECS_PER_MINUTE, 2)
-                    return locale.describe(
-                        "minutes", minutes, only_distance=only_distance
-                    )
-
-                elif diff < self._SECS_PER_HOUR * 2:
-                    return locale.describe("hour", sign, only_distance=only_distance)
-
-                elif diff < self._SECS_PER_DAY:
-                    hours = sign * max(delta_second // self._SECS_PER_HOUR, 2)
-                    return locale.describe("hours", hours, only_distance=only_distance)
-
-                calendar_diff = (
-                    relativedelta(dt, self._datetime)
-                    if self._datetime < dt
-                    else relativedelta(self._datetime, dt)
+                return self._humanize_auto(locale_obj, dt, delta_seconds, only_distance)
+            if isinstance(granularity, str):
+                return self._humanize_single(
+                    locale_obj, granularity, delta_seconds, only_distance
                 )
-                calendar_months = (
-                    calendar_diff.years * self._MONTHS_PER_YEAR + calendar_diff.months
-                )
-
-                # For months, if more than 2 weeks, count as a full month
-                if calendar_diff.days > 14:
-                    calendar_months += 1
-
-                calendar_months = min(calendar_months, self._MONTHS_PER_YEAR)
-
-                if diff < self._SECS_PER_DAY * 2:
-                    return locale.describe("day", sign, only_distance=only_distance)
-
-                elif diff < self._SECS_PER_WEEK:
-                    days = sign * max(delta_second // self._SECS_PER_DAY, 2)
-                    return locale.describe("days", days, only_distance=only_distance)
-
-                elif calendar_months >= 1 and diff < self._SECS_PER_YEAR:
-                    if calendar_months == 1:
-                        return locale.describe(
-                            "month", sign, only_distance=only_distance
-                        )
-                    else:
-                        months = sign * calendar_months
-                        return locale.describe(
-                            "months", months, only_distance=only_distance
-                        )
-
-                elif diff < self._SECS_PER_WEEK * 2:
-                    return locale.describe("week", sign, only_distance=only_distance)
-
-                elif diff < self._SECS_PER_MONTH:
-                    weeks = sign * max(delta_second // self._SECS_PER_WEEK, 2)
-                    return locale.describe("weeks", weeks, only_distance=only_distance)
-
-                elif diff < self._SECS_PER_YEAR * 2:
-                    return locale.describe("year", sign, only_distance=only_distance)
-
-                else:
-                    years = sign * max(delta_second // self._SECS_PER_YEAR, 2)
-                    return locale.describe("years", years, only_distance=only_distance)
-
-            elif isinstance(granularity, str):
-                granularity = cast(TimeFrameLiteral, granularity)  # type: ignore[assignment]
-
-                if granularity == "second":
-                    delta = sign * float(delta_second)
-                    if abs(delta) < 2:
-                        return locale.describe("now", only_distance=only_distance)
-                elif granularity == "minute":
-                    delta = sign * delta_second / self._SECS_PER_MINUTE
-                elif granularity == "hour":
-                    delta = sign * delta_second / self._SECS_PER_HOUR
-                elif granularity == "day":
-                    delta = sign * delta_second / self._SECS_PER_DAY
-                elif granularity == "week":
-                    delta = sign * delta_second / self._SECS_PER_WEEK
-                elif granularity == "month":
-                    delta = sign * delta_second / self._SECS_PER_MONTH
-                elif granularity == "quarter":
-                    delta = sign * delta_second / self._SECS_PER_QUARTER
-                elif granularity == "year":
-                    delta = sign * delta_second / self._SECS_PER_YEAR
-                else:
-                    raise ValueError(
-                        "Invalid level of granularity. "
-                        "Please select between 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter' or 'year'."
-                    )
-
-                if trunc(abs(delta)) != 1:
-                    granularity += "s"  # type: ignore[assignment]
-                return locale.describe(granularity, delta, only_distance=only_distance)
-
-            else:
-                if not granularity:
-                    raise ValueError(
-                        "Empty granularity list provided. "
-                        "Please select one or more from 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'."
-                    )
-
-                timeframes: List[Tuple[TimeFrameLiteral, float]] = []
-
-                def gather_timeframes(_delta: float, _frame: TimeFrameLiteral) -> float:
-                    if _frame in granularity:
-                        value = sign * _delta / self._SECS_MAP[_frame]
-                        _delta %= self._SECS_MAP[_frame]
-                        if trunc(abs(value)) != 1:
-                            timeframes.append(
-                                (cast(TimeFrameLiteral, _frame + "s"), value)
-                            )
-                        else:
-                            timeframes.append((_frame, value))
-                    return _delta
-
-                delta = float(delta_second)
-                frames: Tuple[TimeFrameLiteral, ...] = (
-                    "year",
-                    "quarter",
-                    "month",
-                    "week",
-                    "day",
-                    "hour",
-                    "minute",
-                    "second",
-                )
-                for frame in frames:
-                    delta = gather_timeframes(delta, frame)
-
-                if len(timeframes) < len(granularity):
-                    raise ValueError(
-                        "Invalid level of granularity. "
-                        "Please select between 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter' or 'year'."
-                    )
-
-                return locale.describe_multi(timeframes, only_distance=only_distance)
-
-        except KeyError as e:
-            raise ValueError(
-                f"Humanization of the {e} granularity is not currently translated in the {locale_name!r} locale. "
-                "Please consider making a contribution to this locale."
+            return self._humanize_multiple(
+                locale_obj, granularity, delta_seconds, only_distance
             )
+        except KeyError as e:
+            message = (
+                f"Humanization of the {e} granularity is not currently translated "
+                f"in the {locale_name!r} locale. Please consider making a "
+                "contribution to this locale."
+            )
+            raise ValueError(message) from e
+
+    def _humanize_other(
+        self, other: Union["Arrow", dt_datetime, None]
+    ) -> dt_datetime:
+        if other is None:
+            utc = dt_datetime.now(timezone.utc).replace(tzinfo=timezone.utc)
+            return utc.astimezone(self._datetime.tzinfo)
+
+        if isinstance(other, Arrow):
+            return other._datetime
+
+        if isinstance(other, dt_datetime):
+            if other.tzinfo is None:
+                return other.replace(tzinfo=self._datetime.tzinfo)
+            return other.astimezone(self._datetime.tzinfo)
+
+        raise TypeError(
+            f"Invalid 'other' argument of type {type(other).__name__!r}. "
+            "Argument must be of type None, Arrow, or datetime."
+        )
+
+    def _humanize_auto(
+        self,
+        locale_obj: locales.Locale,
+        dt: dt_datetime,
+        delta_seconds: int,
+        only_distance: bool,
+    ) -> str:
+        sign = -1 if delta_seconds < 0 else 1
+        diff = abs(delta_seconds)
+        if diff < 10:
+            return locale_obj.describe("now", only_distance=only_distance)
+        unit, value = self._auto_timeframe(dt, diff, sign)
+        return locale_obj.describe(unit, value, only_distance=only_distance)
+
+    def _auto_timeframe(
+        self, dt: dt_datetime, diff: int, sign: int
+    ) -> Tuple[str, Union[int, float]]:
+        result = self._auto_sub_day(diff, sign)
+        if result is None:
+            result = self._auto_day_plus(dt, diff, sign)
+        return result
+
+    def _auto_sub_day(
+        self, diff: int, sign: int
+    ) -> Optional[Tuple[str, Union[int, float]]]:
+        if diff < self._SECS_PER_MINUTE:
+            result: Optional[Tuple[str, Union[int, float]]] = (
+                "seconds",
+                sign * diff,
+            )
+        elif diff < self._SECS_PER_MINUTE * 2:
+            result = ("minute", sign)
+        elif diff < self._SECS_PER_HOUR:
+            minutes = sign * max(diff // self._SECS_PER_MINUTE, 2)
+            result = ("minutes", minutes)
+        elif diff < self._SECS_PER_HOUR * 2:
+            result = ("hour", sign)
+        elif diff < self._SECS_PER_DAY:
+            hours = sign * max(diff // self._SECS_PER_HOUR, 2)
+            result = ("hours", hours)
+        else:
+            result = None
+        return result
+
+    def _auto_day_plus(
+        self, dt: dt_datetime, diff: int, sign: int
+    ) -> Tuple[str, Union[int, float]]:
+        calendar_months = self._calendar_months(dt)
+        if diff < self._SECS_PER_DAY * 2:
+            result = ("day", sign)
+        elif diff < self._SECS_PER_WEEK:
+            result = ("days", sign * max(diff // self._SECS_PER_DAY, 2))
+        elif calendar_months >= 1 and diff < self._SECS_PER_YEAR:
+            result = self._auto_month(calendar_months, sign)
+        elif diff < self._SECS_PER_WEEK * 2:
+            result = ("week", sign)
+        elif diff < self._SECS_PER_MONTH:
+            result = ("weeks", sign * max(diff // self._SECS_PER_WEEK, 2))
+        elif diff < self._SECS_PER_YEAR * 2:
+            result = ("year", sign)
+        else:
+            result = ("years", sign * max(diff // self._SECS_PER_YEAR, 2))
+        return result
+
+    def _auto_month(
+        self, calendar_months: int, sign: int
+    ) -> Tuple[str, Union[int, float]]:
+        if calendar_months == 1:
+            return "month", sign
+        return "months", sign * calendar_months
+
+    def _calendar_months(self, dt: dt_datetime) -> int:
+        calendar_diff = (
+            relativedelta(dt, self._datetime)
+            if self._datetime < dt
+            else relativedelta(self._datetime, dt)
+        )
+        months = calendar_diff.years * self._MONTHS_PER_YEAR + calendar_diff.months
+        if calendar_diff.days > 14:
+            months += 1
+        return min(months, self._MONTHS_PER_YEAR)
+
+    def _humanize_single(
+        self,
+        locale_obj: locales.Locale,
+        granularity: str,
+        delta_seconds: int,
+        only_distance: bool,
+    ) -> str:
+        sign = -1 if delta_seconds < 0 else 1
+        diff = abs(delta_seconds)
+        granularity_key = cast(TimeFrameLiteral, granularity)
+
+        if granularity_key == "second":
+            delta = sign * float(diff)
+            if abs(delta) < 2:
+                return locale_obj.describe("now", only_distance=only_distance)
+        else:
+            delta = self._single_delta(granularity_key, diff, sign)
+
+        frame = granularity_key
+        if trunc(abs(delta)) != 1:
+            frame = cast(TimeFrameLiteral, f"{granularity_key}s")
+        return locale_obj.describe(frame, delta, only_distance=only_distance)
+
+    def _single_delta(
+        self, granularity: TimeFrameLiteral, diff: int, sign: int
+    ) -> float:
+        divs: Mapping[TimeFrameLiteral, float] = {
+            "minute": self._SECS_PER_MINUTE,
+            "hour": self._SECS_PER_HOUR,
+            "day": self._SECS_PER_DAY,
+            "week": self._SECS_PER_WEEK,
+            "month": self._SECS_PER_MONTH,
+            "quarter": self._SECS_PER_QUARTER,
+            "year": self._SECS_PER_YEAR,
+        }
+        try:
+            return sign * diff / divs[granularity]
+        except KeyError as exc:
+            message = (
+                "Invalid level of granularity. "
+                "Please select between 'second', 'minute', 'hour', 'day', "
+                "'week', 'month', 'quarter' or 'year'."
+            )
+            raise ValueError(message) from exc
+
+    def _humanize_multiple(
+        self,
+        locale_obj: locales.Locale,
+        granularity: List[_GRANULARITY],
+        delta_seconds: int,
+        only_distance: bool,
+    ) -> str:
+        sign = -1 if delta_seconds < 0 else 1
+        diff = float(abs(delta_seconds))
+        self._validate_granularity_list(granularity)
+        timeframes = self._collect_timeframes(granularity, diff, sign)
+        if len(timeframes) < len(granularity):
+            raise self._invalid_granularity_error()
+        return locale_obj.describe_multi(timeframes, only_distance=only_distance)
+
+    def _validate_granularity_list(self, granularity: List[_GRANULARITY]) -> None:
+        if not granularity:
+            message = (
+                "Empty granularity list provided. "
+                "Please select one or more from 'second', 'minute', 'hour', "
+                "'day', 'week', 'month', 'quarter', 'year'."
+            )
+            raise ValueError(message)
+        if not self._is_valid_granularity_list(granularity):
+            raise self._invalid_granularity_error()
+
+    def _invalid_granularity_error(self) -> ValueError:
+        message = (
+            "Invalid level of granularity. "
+            "Please select between 'second', 'minute', 'hour', 'day', "
+            "'week', 'month', 'quarter' or 'year'."
+        )
+        return ValueError(message)
+
+    def _is_valid_granularity_list(self, granularity: List[_GRANULARITY]) -> bool:
+        allowed = {
+            "second",
+            "minute",
+            "hour",
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+        }
+        return all(item in allowed for item in granularity)
+
+    def _collect_timeframes(
+        self, granularity: List[_GRANULARITY], delta: float, sign: int
+    ) -> List[Tuple[TimeFrameLiteral, float]]:
+        timeframes: List[Tuple[TimeFrameLiteral, float]] = []
+        frames: Tuple[TimeFrameLiteral, ...] = (
+            "year",
+            "quarter",
+            "month",
+            "week",
+            "day",
+            "hour",
+            "minute",
+            "second",
+        )
+        for frame in frames:
+            if frame not in granularity:
+                continue
+            value = sign * delta / self._SECS_MAP[frame]
+            delta %= self._SECS_MAP[frame]
+            name = frame
+            if trunc(abs(value)) != 1:
+                name = cast(TimeFrameLiteral, f"{frame}s")
+            timeframes.append((name, value))
+        return timeframes
 
     def dehumanize(self, input_string: str, locale: str = "en_us") -> "Arrow":
         """Returns a new :class:`Arrow <arrow.arrow.Arrow>` object, that represents
